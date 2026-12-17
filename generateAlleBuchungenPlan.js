@@ -41,12 +41,30 @@
         bookingDate: updated.date, total: updated.gross_amount,
         channel: updated.channel, status: updated.status
       };
-      if (isConfirmedBooking_(item, true) && !mapLodgifyItemToImportRowDetailed_(item).row) {
+      const mapped = isConfirmedBooking_(item, true) ? mapLodgifyItemToImportRowDetailed_(item) : null;
+      if (mapped && !mapped.row) {
         throw new Error("Lodgify-Buchung hat kein gültiges Datum");
       }
       if (newId !== oldId && sheet.getDataRange().getValues().slice(1).some(row =>
         lodgifyPlanBookingId_(row[4]) === newId
       )) throw new Error("Lodgify-Buchungs-ID ist bereits im Import vorhanden: " + newId);
+      if (!mapped) return null;
+      const date = new Date(mapped.row[3]);
+      const key = buildDateTextKey(date, mapped.row[4]);
+      let account = "";
+      ss.getSheetByName("Import_Konto_Zuordnung").getDataRange().getValues().slice(1).forEach(row => {
+        const assignmentDate = new Date(row[0]);
+        if (row[0] && row[1] && row[2] && !isNaN(assignmentDate.getTime()) &&
+            buildDateTextKey(assignmentDate, row[1]) === key) account = row[2];
+      });
+      if (!account) {
+        const helpers = planDauerbelegeHelpers_();
+        const recurring = helpers.findePassendesDauerbeleg(
+          { Datum: date, Buchungstext: mapped.row[4] }, helpers.loadLexwareDauerbelege()
+        );
+        account = recurring ? recurring.Buchungskonto : "Mietenkonto";
+      }
+      return account;
     }
 
     function lodgifyPlanBookingId_(text) {
@@ -54,7 +72,7 @@
       return /^Lodgify\s/.test(value) ? value.split(/\s+/).pop() : "";
     }
 
-    function updatePlanForLodgifyBooking_(current, updated) {
+    function updatePlanForLodgifyBooking_(current, updated, account) {
       const ss = SpreadsheetApp.getActiveSpreadsheet();
       const sheet = ss.getSheetByName("Import");
       const oldId = String(current.lodgify_booking_id || "").trim();
@@ -87,15 +105,6 @@
           Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(importRow.slice(0, 11)))
         );
         const date = new Date(importRow[3]);
-        let account = "Mietenkonto";
-        const assignments = ss.getSheetByName("Import_Konto_Zuordnung");
-        if (!assignments) throw new Error("❌ Sheet 'Import_Konto_Zuordnung' nicht gefunden");
-        const key = buildDateTextKey(date, importRow[4]);
-        assignments.getDataRange().getValues().slice(1).forEach(row => {
-          const assignmentDate = new Date(row[0]);
-          if (row[0] && row[1] && row[2] && !isNaN(assignmentDate.getTime()) &&
-              buildDateTextKey(assignmentDate, row[1]) === key) account = row[2];
-        });
         entries.push([
           importRow[4], account, Utilities.formatDate(date, Session.getScriptTimeZone(), "yyyy-MM-dd"),
           Number(Number(importRow[10] || 0).toFixed(2)), 0, 0, 0,
@@ -165,50 +174,7 @@
         sheet.getRange(rows.length + 2, 1, oldRows.length - rows.length, 10).clearContents();
       }
     }
-function generateAlleBuchungenPlan() {
-
-  // Hilfsfunktionen
-
-  function requireSheet(ss, name) {
-    const sheet = ss.getSheetByName(name);
-    if (!sheet) {
-      throw new Error(`❌ Sheet '${name}' nicht gefunden`);
-    }
-    return sheet;
-  }
-
-  function ensureDate(value, fieldName) {
-    const d = new Date(value);
-    if (isNaN(d.getTime())) {
-      throw new Error(`❌ Ungültiges Datum in Feld '${fieldName}': ${value}`);
-    }
-    return d;
-  }
-
-  function num(v) {
-    const n = Number(v);
-    return isNaN(n) ? 0 : Number(n.toFixed(2));
-  }
-
-  function loadRowsWithPlanIds(sheet) {
-    const data = sheet.getDataRange().getValues();
-    let idColumn = data[0].indexOf("Plan_ID");
-    if (idColumn < 0) {
-      idColumn = data[0].length;
-      sheet.getRange(1, idColumn + 1).setValue("Plan_ID");
-    }
-
-    const seen = new Set();
-    const ids = data.slice(1).map(row => {
-      let id = String(row[idColumn] || "").trim();
-      if (!id || seen.has(id)) id = Utilities.getUuid();
-      seen.add(id);
-      return [id];
-    });
-    if (ids.length) sheet.getRange(2, idColumn + 1, ids.length, 1).setValues(ids);
-    return data.slice(1).map((row, i) => ({ row, id: ids[i][0], rowNumber: i + 2 }));
-  }
-
+function planDauerbelegeHelpers_() {
   function parseDateOrNull(value, fieldName) {
     if (!value) return null;
     const date = new Date(value);
@@ -351,6 +317,51 @@ function generateAlleBuchungenPlan() {
     return dauerbelege;
   }
 
+  return { loadLexwareDauerbelege, findePassendesDauerbeleg };
+}
+
+function generateAlleBuchungenPlan() {
+  function requireSheet(ss, name) {
+    const sheet = ss.getSheetByName(name);
+    if (!sheet) {
+      throw new Error(`❌ Sheet '${name}' nicht gefunden`);
+    }
+    return sheet;
+  }
+
+  function ensureDate(value, fieldName) {
+    const d = new Date(value);
+    if (isNaN(d.getTime())) {
+      throw new Error(`❌ Ungültiges Datum in Feld '${fieldName}': ${value}`);
+    }
+    return d;
+  }
+
+  function num(v) {
+    const n = Number(v);
+    return isNaN(n) ? 0 : Number(n.toFixed(2));
+  }
+
+  function loadRowsWithPlanIds(sheet) {
+    const data = sheet.getDataRange().getValues();
+    let idColumn = data[0].indexOf("Plan_ID");
+    if (idColumn < 0) {
+      idColumn = data[0].length;
+      sheet.getRange(1, idColumn + 1).setValue("Plan_ID");
+    }
+
+    const seen = new Set();
+    const ids = data.slice(1).map(row => {
+      let id = String(row[idColumn] || "").trim();
+      if (!id || seen.has(id)) id = Utilities.getUuid();
+      seen.add(id);
+      return [id];
+    });
+    if (ids.length) sheet.getRange(2, idColumn + 1, ids.length, 1).setValues(ids);
+    return data.slice(1).map((row, i) => ({ row, id: ids[i][0], rowNumber: i + 2 }));
+  }
+
+  const { loadLexwareDauerbelege, findePassendesDauerbeleg } = planDauerbelegeHelpers_();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) {
     throw new Error("❌ Kein aktives Spreadsheet verfügbar");
