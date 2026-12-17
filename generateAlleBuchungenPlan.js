@@ -1,3 +1,170 @@
+    function updatePlanForLexwareVoucher_(voucherId) {
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      const sheet = ss.getSheetByName("Lexware Umsatz Import");
+      if (!sheet) throw new Error("❌ Sheet 'Lexware Umsatz Import' nicht gefunden");
+      const rows = sheet.getDataRange().getValues().slice(1);
+      const entries = [];
+      rows.forEach((r, i) => {
+        if (String(r[1] || "").trim() !== String(voucherId)) return;
+        const type = String(r[2] || "").toLowerCase().trim();
+        const date = r[5] ? new Date(r[5]) : null;
+        if ((type !== "salesinvoice" && type !== "purchaseinvoice") ||
+            !date || isNaN(date.getTime()) || date < new Date(2026, 0, 1)) return;
+        const id = String(r[0] || "").trim();
+        if (!id) throw new Error(`❌ Lexware Umsatz Import Zeile ${i + 2} hat keine Zeilen_ID`);
+        const amount = parseFloat(String(r[14] || "0").replace(",", ".")) || 0;
+        entries.push([
+          String(r[13] || "") || String(r[7] || ""),
+          String(r[17] || "").trim() || "Mietenkonto",
+          Utilities.formatDate(date, Session.getScriptTimeZone(), "yyyy-MM-dd"),
+          Number((type === "salesinvoice" ? Math.abs(amount) : -Math.abs(amount)).toFixed(2)),
+          0, 0, 0, `lexware:${encodeURIComponent(id)}`, "LexwareImport", i + 2
+        ]);
+      });
+      const prefix = `lexware:${encodeURIComponent(String(voucherId) + "_")}`;
+      updatePlanEntries_(row => row[8] === "LexwareImport" && String(row[7]).indexOf(prefix) === 0, entries);
+    }
+
+    function validateLodgifyPlanChange_(current, updated) {
+      const oldId = String(current.lodgify_booking_id || "").trim();
+      const newId = String(updated.lodgify_booking_id || "").trim();
+      if (!newId || /\s/.test(newId)) throw new Error("Lodgify-Buchungs-ID fehlt oder ist ungültig");
+      const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Import");
+      if (!sheet) throw new Error("❌ Sheet 'Import' nicht gefunden");
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      if (!ss.getSheetByName("AlleBuchungenPlan") || !ss.getSheetByName("Kontostartwerte") ||
+          !ss.getSheetByName("Import_Konto_Zuordnung")) {
+        throw new Error("❌ Plan oder benötigtes Zuordnungsblatt nicht gefunden");
+      }
+      const item = {
+        id: newId, guestName: updated.guest_name, checkIn: updated.checkin,
+        bookingDate: updated.date, total: updated.gross_amount,
+        channel: updated.channel, status: updated.status
+      };
+      if (isConfirmedBooking_(item, true) && !mapLodgifyItemToImportRowDetailed_(item).row) {
+        throw new Error("Lodgify-Buchung hat kein gültiges Datum");
+      }
+      if (newId !== oldId && sheet.getDataRange().getValues().slice(1).some(row =>
+        lodgifyPlanBookingId_(row[4]) === newId
+      )) throw new Error("Lodgify-Buchungs-ID ist bereits im Import vorhanden: " + newId);
+    }
+
+    function lodgifyPlanBookingId_(text) {
+      const value = String(text || "").trim();
+      return /^Lodgify\s/.test(value) ? value.split(/\s+/).pop() : "";
+    }
+
+    function updatePlanForLodgifyBooking_(current, updated) {
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      const sheet = ss.getSheetByName("Import");
+      const oldId = String(current.lodgify_booking_id || "").trim();
+      const item = {
+        id: String(updated.lodgify_booking_id || "").trim(),
+        guestName: updated.guest_name,
+        checkIn: updated.checkin,
+        bookingDate: updated.date,
+        total: updated.gross_amount,
+        channel: updated.channel,
+        status: updated.status
+      };
+      const included = isConfirmedBooking_(item, true);
+      const mapped = included ? mapLodgifyItemToImportRowDetailed_(item) : null;
+      if (included && !mapped.row) throw new Error("Lodgify-Buchung hat kein gültiges Datum");
+      const rows = sheet.getDataRange().getValues();
+      const matching = [];
+      rows.slice(1).forEach((row, i) => {
+        if (lodgifyPlanBookingId_(row[4]) === oldId) {
+          matching.push(i + 2);
+        }
+      });
+      let sourceRow = matching.length ? matching[0] : sheet.getLastRow() + 1;
+      matching.slice(included ? 1 : 0).reverse().forEach(row => sheet.deleteRow(row));
+      const entries = [];
+      if (included) {
+        sheet.getRange(sourceRow, 1, 1, mapped.row.length).setValues([mapped.row]);
+        const importRow = sheet.getRange(sourceRow, 1, 1, mapped.row.length).getValues()[0];
+        const digest = Utilities.base64EncodeWebSafe(
+          Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(importRow.slice(0, 11)))
+        );
+        const date = new Date(importRow[3]);
+        let account = "Mietenkonto";
+        const assignments = ss.getSheetByName("Import_Konto_Zuordnung");
+        if (!assignments) throw new Error("❌ Sheet 'Import_Konto_Zuordnung' nicht gefunden");
+        const key = buildDateTextKey(date, importRow[4]);
+        assignments.getDataRange().getValues().slice(1).forEach(row => {
+          const assignmentDate = new Date(row[0]);
+          if (row[0] && row[1] && row[2] && !isNaN(assignmentDate.getTime()) &&
+              buildDateTextKey(assignmentDate, row[1]) === key) account = row[2];
+        });
+        entries.push([
+          importRow[4], account, Utilities.formatDate(date, Session.getScriptTimeZone(), "yyyy-MM-dd"),
+          Number(Number(importRow[10] || 0).toFixed(2)), 0, 0, 0,
+          `import:${digest}:1`, "Import", sourceRow
+        ]);
+      }
+      updatePlanEntries_(row =>
+        row[8] === "Import" && lodgifyPlanBookingId_(row[0]) === oldId, entries);
+    }
+
+    function updatePlanEntries_(matches, entries) {
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      const sheet = ss.getSheetByName("AlleBuchungenPlan");
+      const startSheet = ss.getSheetByName("Kontostartwerte");
+      if (!sheet || !startSheet) throw new Error("❌ AlleBuchungenPlan oder Kontostartwerte nicht gefunden");
+      const data = sheet.getDataRange().getValues();
+      if (!data.length || data[0][7] !== "ID" || data[0][8] !== "Quelle") {
+        throw new Error("❌ Ungültiger AlleBuchungenPlan: ID oder Quelle fehlt");
+      }
+      const oldRows = data.slice(1);
+      const rows = [];
+      let inserted = false;
+      oldRows.forEach(row => {
+        if (matches(row)) {
+          if (!inserted) rows.push(...entries);
+          inserted = true;
+        } else {
+          rows.push(row.slice());
+        }
+      });
+      if (!inserted) rows.push(...entries);
+      rows.forEach(row => {
+        const date = new Date(row[2]);
+        if (isNaN(date.getTime())) throw new Error("❌ Ungültiges Datum in AlleBuchungenPlan: " + row[2]);
+      });
+      rows.sort((a, b) => new Date(a[2]) - new Date(b[2]));
+      const balances = {};
+      startSheet.getDataRange().getValues().slice(1).forEach(row => {
+        balances[row[0]] = parseFloat(row[1]);
+      });
+      const monthStart = {};
+      let month = null;
+      const number = value => {
+        const n = Number(value);
+        return isNaN(n) ? 0 : Number(n.toFixed(2));
+      };
+      rows.forEach(row => {
+        const date = new Date(row[2]);
+        const rowMonth = `${date.getFullYear()}-${date.getMonth()}`;
+        if (rowMonth !== month) {
+          month = rowMonth;
+          for (const account in balances) monthStart[account] = balances[account];
+        }
+        const account = row[1];
+        balances[account] = (balances[account] || 0) + Number(row[3]);
+        row[4] = number(balances[account]);
+        row[5] = number(monthStart[account]);
+        row[6] = number(balances[account]);
+      });
+      rows.forEach((row, i) => {
+        const previous = oldRows[i];
+        if (!previous || row.some((value, col) => String(value) !== String(previous[col]))) {
+          sheet.getRange(i + 2, 1, 1, 10).setValues([row.slice(0, 10)]);
+        }
+      });
+      if (oldRows.length > rows.length) {
+        sheet.getRange(rows.length + 2, 1, oldRows.length - rows.length, 10).clearContents();
+      }
+    }
 function generateAlleBuchungenPlan() {
 
   // Hilfsfunktionen
