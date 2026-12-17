@@ -23,6 +23,25 @@ function generateAlleBuchungenPlan() {
     return isNaN(n) ? 0 : Number(n.toFixed(2));
   }
 
+  function loadRowsWithPlanIds(sheet) {
+    const data = sheet.getDataRange().getValues();
+    let idColumn = data[0].indexOf("Plan_ID");
+    if (idColumn < 0) {
+      idColumn = data[0].length;
+      sheet.getRange(1, idColumn + 1).setValue("Plan_ID");
+    }
+
+    const seen = new Set();
+    const ids = data.slice(1).map(row => {
+      let id = String(row[idColumn] || "").trim();
+      if (!id || seen.has(id)) id = Utilities.getUuid();
+      seen.add(id);
+      return [id];
+    });
+    if (ids.length) sheet.getRange(2, idColumn + 1, ids.length, 1).setValues(ids);
+    return data.slice(1).map((row, i) => ({ row, id: ids[i][0], rowNumber: i + 2 }));
+  }
+
   function parseDateOrNull(value, fieldName) {
     if (!value) return null;
     const date = new Date(value);
@@ -146,6 +165,7 @@ function generateAlleBuchungenPlan() {
           }
 
           dauerbelege.push({
+            ID: `${encodeURIComponent(templateId)}:${index + 1}`,
             Kostenart: category,
             BuchungstextAbgleich: category,
             Betrag: -Math.abs(Number(amount.toFixed(2))),
@@ -177,9 +197,6 @@ function generateAlleBuchungenPlan() {
   const sheetUmbuchungen = requireSheet(ss, "Umbuchungen");
   const sheetOutput = requireSheet(ss, "AlleBuchungenPlan");
 
-  sheetOutput.clearContents();
-  sheetOutput.appendRow(["Kostenart", "Buchungskonto", "Datum", "Betrag", "Kumuliert", "Monatsstartwert", "Monatsendwert"]);
-
   // -------------------------------
   // 1️⃣ Lexware-Dauerbelege laden
   const dauerbelege = loadLexwareDauerbelege();
@@ -208,8 +225,10 @@ function generateAlleBuchungenPlan() {
 
   // -------------------------------
   // 4️⃣ Manuelle Buchungen
-  const manuelleData = sheetManuelle.getDataRange().getValues().slice(1);
-  const manuelleBuchungen = manuelleData.map(r => ({
+  const manuelleData = loadRowsWithPlanIds(sheetManuelle);
+  const manuelleBuchungen = manuelleData.map(({ row: r, id, rowNumber }) => ({
+    ID: `manual:${id}`,
+    Quellzeile: rowNumber,
     Kostenart: r[0],
     Buchungstext: r[1],
     Buchungskonto: r[2],
@@ -221,6 +240,7 @@ function generateAlleBuchungenPlan() {
   // -------------------------------
   // 5️⃣ Import Buchungen (KORRIGIERT & STABIL)
   const importData = sheetImport.getDataRange().getValues().slice(1);
+  const importIdCounts = {};
 
   const importBuchungen = importData.map((r, i) => {
     const buchungstext = r[4];
@@ -243,7 +263,14 @@ function generateAlleBuchungenPlan() {
       `📥 Import ${i + 2}: "${buchungstext}", Soll=${soll}, Haben=${haben}, Betrag=${betrag}`
     );
 
+    // Der Import wird neu aufgebaut; identische Zeilen erhalten laufende Nummern.
+    const digest = Utilities.base64EncodeWebSafe(
+      Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(r.slice(0, 11)))
+    );
+    importIdCounts[digest] = (importIdCounts[digest] || 0) + 1;
     return {
+      ID: `import:${digest}:${importIdCounts[digest]}`,
+      Quellzeile: i + 2,
       Buchungstext: buchungstext,
       Datum: datum,
       Betrag: betrag
@@ -277,6 +304,8 @@ function generateAlleBuchungenPlan() {
       const posBetragStr = String(r[14] || "0").replace(",", ".");
       const posBetrag = parseFloat(posBetragStr) || 0;
       const konto = String(r[17] || "").trim() || "Mietenkonto";
+      const zeilenId = String(r[0] || "").trim();
+      if (!zeilenId) throw new Error(`❌ Lexware Umsatz Import Zeile ${i + 2} hat keine Zeilen_ID`);
 
       const kostenart = kategorie || kontakt;
       const betrag = belegtyp === "salesinvoice"
@@ -284,6 +313,8 @@ function generateAlleBuchungenPlan() {
         : -Math.abs(posBetrag);
 
       lexwareUmsaetze.push({
+        ID:            `lexware:${encodeURIComponent(zeilenId)}`,
+        Quellzeile:    i + 2,
         Buchungstext:  kostenart,
         Datum:         belegdatum,
         Betrag:        Number(betrag.toFixed(2)),
@@ -301,8 +332,10 @@ function generateAlleBuchungenPlan() {
 
   // -------------------------------
   // 6️⃣ Umbuchungen
-  const umbData = sheetUmbuchungen.getDataRange().getValues().slice(1);
-  const umbuchungen = umbData.map(r => ({
+  const umbData = loadRowsWithPlanIds(sheetUmbuchungen);
+  const umbuchungen = umbData.map(({ row: r, id, rowNumber }) => ({
+    ID: `transfer:${id}`,
+    Quellzeile: rowNumber,
     Datum: new Date(r[0]),
     Von: r[1],
     Nach: r[2],
@@ -344,6 +377,8 @@ function generateAlleBuchungenPlan() {
     }
 
     alleBuchungen.push({
+      ID: imp.ID,
+      Quellzeile: imp.Quellzeile,
       Kostenart: imp.Buchungstext,
       Buchungskonto: konto,
       Datum: imp.Datum,
@@ -356,6 +391,8 @@ function generateAlleBuchungenPlan() {
   // 7b️⃣ Manuelle Buchungen hinzufügen
   manuelleBuchungen.forEach(m => {
     alleBuchungen.push({
+      ID: m.ID,
+      Quellzeile: m.Quellzeile,
       Kostenart: m.Kostenart,
       Buchungskonto: m.Buchungskonto,
       Datum: m.Datum,
@@ -368,6 +405,8 @@ function generateAlleBuchungenPlan() {
   // 7c️⃣ Lexware Umsatz Import Buchungen (ab 2026) – Konto ist bereits vorberechnet
   lexwareUmsaetze.forEach(lx => {
     alleBuchungen.push({
+      ID: lx.ID,
+      Quellzeile: lx.Quellzeile,
       Kostenart: lx.Buchungstext,
       Buchungskonto: lx.Buchungskonto,
       Datum: lx.Datum,
@@ -390,6 +429,8 @@ function generateAlleBuchungenPlan() {
       );
       if (!matchImport) {
         alleBuchungen.push({
+          ID: `recurring:${dauerbeleg.ID}:${Utilities.formatDate(d, Session.getScriptTimeZone(), "yyyy-MM-dd")}`,
+          Quellzeile: dauerbeleg.ID, // Lexware-Template-ID und Positionsnummer
           Kostenart: dauerbeleg.Kostenart,
           Buchungskonto: dauerbeleg.Buchungskonto,
           Datum: new Date(d),
@@ -407,6 +448,8 @@ function generateAlleBuchungenPlan() {
   // 7e️⃣ Umbuchungen einfügen
   umbuchungen.forEach(u => {
     alleBuchungen.push({
+      ID: `${u.ID}:von`,
+      Quellzeile: u.Quellzeile,
       Kostenart: u.Text,
       Buchungskonto: u.Von,
       Datum: u.Datum,
@@ -414,6 +457,8 @@ function generateAlleBuchungenPlan() {
       Quelle: "Umbuchung"
     });
     alleBuchungen.push({
+      ID: `${u.ID}:nach`,
+      Quellzeile: u.Quellzeile,
       Kostenart: u.Text,
       Buchungskonto: u.Nach,
       Datum: u.Datum,
@@ -433,8 +478,11 @@ function generateAlleBuchungenPlan() {
   const kontenMonatStart = {};
   let currentMonth = null;
   const outputRows = [];
+  const ids = new Set();
 
   alleBuchungen.forEach(b => {
+    if (ids.has(b.ID)) throw new Error(`❌ Doppelte Plan-ID: ${b.ID}`);
+    ids.add(b.ID);
     let m = `${b.Datum.getFullYear()}-${b.Datum.getMonth()}`;
     if (currentMonth !== m) {
       currentMonth = m;
@@ -451,12 +499,17 @@ function generateAlleBuchungenPlan() {
       num(b.Betrag),
       num(kontenKumuliert[b.Buchungskonto]),
       num(kontenMonatStart[b.Buchungskonto]),
-      num(kontenKumuliert[b.Buchungskonto])
+      num(kontenKumuliert[b.Buchungskonto]),
+      b.ID,
+      b.Quelle,
+      b.Quellzeile
     ]);
 
     Logger.log(`✅ Buchung geschrieben: ${b.Kostenart}, ${b.Buchungskonto}, ${b.Betrag}, Quelle: ${b.Quelle}`);
   });
 
+  sheetOutput.clearContents();
+  sheetOutput.appendRow(["Kostenart", "Buchungskonto", "Datum", "Betrag", "Kumuliert", "Monatsstartwert", "Monatsendwert", "ID", "Quelle", "Quellzeile"]);
   if (outputRows.length > 0) {
     sheetOutput
       .getRange(2, 1, outputRows.length, outputRows[0].length)

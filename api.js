@@ -487,7 +487,7 @@ function buildSummaryFromSheets_() {
         .filter(function (r) { return toNumberOrZero_(r.Betrag) < 0; })
         .map(function (r, idx) {
             return {
-                id: String(r.Datum || "") + "-" + String(r.Kostenart || "expense") + "-" + idx,
+                id: String(r.ID || (String(r.Datum || "") + "-" + String(r.Kostenart || "expense") + "-" + idx)),
                 category: String(r.Kostenart || ""),
                 date: r.Datum || "",
                 amount: Math.abs(toNumberOrZero_(r.Betrag)),
