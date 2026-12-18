@@ -1178,6 +1178,7 @@ function updateLodgifyEditableBookingRow_(sheetName, rowNo, booking) {
     }
 
     const merged = mergeLodgifyEditableBooking_(currentBooking, booking || {});
+    const planAccount = validateLodgifyPlanChange_(currentBooking, merged);
     const updates = [
         { headers: ["LodgifyBookingId", "BookingId", "BuchungsID"], value: String(merged.lodgify_booking_id || "") },
         { headers: ["GastName", "GuestName"], value: String(merged.guest_name || "") },
@@ -1202,6 +1203,8 @@ function updateLodgifyEditableBookingRow_(sheetName, rowNo, booking) {
     ];
 
     const updateResult = updateSheetRowByHeaders(sheetName, rowNo, updates);
+    updatePlanForLodgifyBooking_(currentBooking, merged, planAccount);
+    generateMonatswerte();
     let paymentTriggerResult = null;
 
     if (shouldTriggerLodgifyPaymentUpdate_(booking || {})) {

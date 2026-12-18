@@ -631,13 +631,10 @@ function createManualLexwareExpense_(expense) {
             );
         }
 
-        if (typeof importLexwareVoucherToSheet_ === "function") {
-            importLexwareVoucherToSheet_(voucherId);
-        } else {
-            importLexwareUmsaetze();
-        }
+        importLexwareVoucherToSheet_(voucherId, "Lexware Umsatz Import");
 
-        regenerateDerivedSheets_();
+        updatePlanForLexwareVoucher_(voucherId);
+        generateMonatswerte();
     } catch (err) {
         if (!voucherId) {
             sheet.deleteRow(sheetRowNo);
