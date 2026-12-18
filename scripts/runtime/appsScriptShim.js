@@ -136,6 +136,17 @@ const Utilities = {
     formatDate, parseCsv,
     sleep: sleepMs,
     getUuid: () => crypto.randomUUID(),
+    DigestAlgorithm: { MD5: "md5", SHA_1: "sha1", SHA_256: "sha256", SHA_384: "sha384", SHA_512: "sha512" },
+    // Apps Script liefert signierte Bytes (-128..127)
+    computeDigest(algorithm, value) {
+        const input = typeof value === "string" ? Buffer.from(value, "utf8") : Buffer.from(value.map((b) => b & 0xff));
+        return Array.from(crypto.createHash(algorithm).update(input).digest(), (b) => (b > 127 ? b - 256 : b));
+    },
+    // Apps Script behält das Padding ("=") bei
+    base64EncodeWebSafe(value) {
+        const buf = typeof value === "string" ? Buffer.from(value, "utf8") : Buffer.from(value.map((b) => b & 0xff));
+        return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_");
+    },
 };
 const Session = {
     getScriptTimeZone: () => TZ,
